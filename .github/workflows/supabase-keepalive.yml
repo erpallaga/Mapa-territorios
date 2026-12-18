@@ -1,0 +1,52 @@
+# Respaldo del keepalive de Supabase.
+#
+# El keepalive principal es el Vercel Cron diario (`crons` en vercel.json →
+# api/keepalive.js). Este workflow hace la misma consulta directamente contra
+# Supabase, sin pasar por Vercel, para que el proyecto no se pause aunque el
+# cron de Vercel deje de ejecutarse (proyecto desactivado, variables borradas,
+# fallo de la plataforma). Si la consulta falla, el job falla y GitHub avisa
+# por correo: es también la alarma que el cron de Vercel no tiene.
+#
+# Requiere dos secrets del repositorio (Settings → Secrets and variables →
+# Actions): SUPABASE_URL y SUPABASE_ANON_KEY, los mismos valores que
+# VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY.
+#
+# Ojo: en un repositorio público GitHub desactiva los workflows programados
+# tras 60 días sin actividad en el repo (avisa antes por correo). Si pasa,
+# se reactiva desde la pestaña Actions.
+
+name: Supabase keepalive (respaldo)
+
+on:
+  schedule:
+    # Diario, a una hora distinta de la del cron de Vercel (06:17 UTC) para
+    # que un fallo puntual de uno no coincida con el del otro. Minuto no
+    # redondo: GitHub retrasa más los crons en :00.
+    - cron: "43 18 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Consulta a Postgres vía PostgREST
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::Faltan los secrets SUPABASE_URL / SUPABASE_ANON_KEY"
+            exit 1
+          fi
+          # Con la anon key y sin sesión, RLS devuelve [], pero la consulta
+          # llega a Postgres y cuenta como actividad.
+          curl --fail-with-body --silent --show-error \
+            --retry 3 --retry-all-errors --max-time 20 \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            "${SUPABASE_URL%/}/rest/v1/profiles?select=id&limit=1"
+          echo
+          echo "keepalive: ok"
